@@ -12,10 +12,17 @@ export async function notifySlack(state: AgentState): Promise<AgentState> {
     console.log(`Notifying Slack channel ${channel}`);
 
     const slack = new WebClient(token);
+
+    const reviewInfo = state.reviewIteration > 0
+      ? `\n• Self-review iterations: ${state.reviewIteration}`
+      : "";
+
     const text =
-      `:robot_face: I've completed *${state.linearIssueTitle}* and opened a PR for human review.\n` +
+      `:robot_face: I've completed *${state.linearIssueTitle}* and it's ready for human review.\n` +
       `• Linear: ${state.linearIssueUrl}\n` +
-      `• PR: ${state.prUrl ?? "N/A"}`;
+      `• PR: ${state.prUrl ?? "N/A"}` +
+      reviewInfo +
+      `\n\n:white_check_mark: Self-review complete. Please review and merge!`;
 
     await slack.chat.postMessage({ channel, text });
 
