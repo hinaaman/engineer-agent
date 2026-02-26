@@ -50,6 +50,30 @@ await mock.module("../agent/nodes/github.js", {
   },
 });
 
+await mock.module("../agent/nodes/notify-pr-created.js", {
+  namedExports: {
+    notifyPRCreated: async (state: AgentState): Promise<AgentState> => ({
+      ...state,
+      slackMessageTs: "1234567890.123456",
+    }),
+  },
+});
+
+await mock.module("../agent/nodes/request-review.js", {
+  namedExports: {
+    requestReview: async (state: AgentState): Promise<AgentState> => state,
+  },
+});
+
+await mock.module("../agent/nodes/address-comments.js", {
+  namedExports: {
+    addressComments: async (state: AgentState): Promise<AgentState> => ({
+      ...state,
+      reviewComplete: true,
+    }),
+  },
+});
+
 await mock.module("../agent/nodes/slack.js", {
   namedExports: {
     notifySlack: async (state: AgentState): Promise<AgentState> => state,
@@ -86,12 +110,25 @@ function post(
   return new Promise((resolve, reject) => {
     const port = (server.address() as AddressInfo).port;
     const req = http.request(
-      { hostname: "127.0.0.1", port, path: "/webhooks/linear", method: "POST",
-        headers: { "content-type": "application/json", "linear-signature": signature, "content-length": Buffer.byteLength(body) } },
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: "/webhooks/linear",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "linear-signature": signature,
+          "content-length": Buffer.byteLength(body),
+        },
+      },
       (res) => {
         let data = "";
-        res.on("data", (chunk) => { data += chunk; });
-        res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(data) }));
+        res.on("data", (chunk) => {
+          data += chunk;
+        });
+        res.on("end", () =>
+          resolve({ status: res.statusCode!, body: JSON.parse(data) })
+        );
       }
     );
     req.on("error", reject);
@@ -113,7 +150,9 @@ describe("POST /webhooks/linear", () => {
 
   before(() => {
     server = http.createServer(app);
-    return new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
   });
 
   after(() => {

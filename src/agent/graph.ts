@@ -3,6 +3,7 @@ import { AgentState, ReviewComment, initialState } from "./state.js";
 import { fetchLinearIssue } from "./nodes/linear.js";
 import { runClaude } from "./nodes/claude-coder.js";
 import { createPullRequest } from "./nodes/github.js";
+import { notifyPRCreated } from "./nodes/notify-pr-created.js";
 import { requestReview } from "./nodes/request-review.js";
 import { addressComments } from "./nodes/address-comments.js";
 import { notifySlack } from "./nodes/slack.js";
@@ -52,6 +53,10 @@ const StateAnnotation = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => false,
   }),
+  slackMessageTs: Annotation<string | null>({
+    reducer: (_prev, next) => next,
+    default: () => null,
+  }),
 });
 
 function orEnd(next: string) {
@@ -68,13 +73,15 @@ const graph = new StateGraph(StateAnnotation)
   .addNode("fetchIssue", fetchLinearIssue)
   .addNode("writeCode", runClaude)
   .addNode("openPR", createPullRequest)
+  .addNode("notifyPRCreated", notifyPRCreated)
   .addNode("requestReview", requestReview)
   .addNode("addressComments", addressComments)
   .addNode("notifySlack", notifySlack)
   .addEdge(START, "fetchIssue")
   .addConditionalEdges("fetchIssue", orEnd("writeCode"))
   .addConditionalEdges("writeCode", orEnd("openPR"))
-  .addConditionalEdges("openPR", orEnd("requestReview"))
+  .addConditionalEdges("openPR", orEnd("notifyPRCreated"))
+  .addConditionalEdges("notifyPRCreated", orEnd("requestReview"))
   .addConditionalEdges("requestReview", orEnd("addressComments"))
   .addConditionalEdges("addressComments", reviewOrNotify)
   .addEdge("notifySlack", END);

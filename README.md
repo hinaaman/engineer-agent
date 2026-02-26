@@ -18,17 +18,29 @@ Linear webhook
    openPR            Opens a GitHub pull request against main
       │
       ▼
-requestReview        Posts "auggie review" comment on the PR
+notifyPRCreated      Posts to Slack: "PR created, self-review is being run..."
       │
+      ▼
+requestReview        Posts "auggie review" comment on the PR
+      │              + Posts thread reply to Slack: "Auggie review triggered"
       ▼
 addressComments      Waits for review, then Claude fixes non-false-positive
       │              comments. Loops up to 3 times until review is clean.
       │◄─────────────┘
       ▼
- notifySlack         Posts "Ready for human review" to Slack
+ notifySlack         Updates original Slack message with:
+                     "✅ Self-review complete. Please review and merge!"
 ```
 
 Each step passes state to the next. If any step sets `state.error`, the graph short-circuits to `END` (no PR, no Slack notification on error).
+
+### Slack notifications
+
+The agent posts Slack notifications at three key points:
+
+1. **After PR creation** (`notifyPRCreated`): Posts a message announcing the PR is created and self-review is running
+2. **When Auggie review is triggered** (`requestReview`): Posts a thread reply on the original message that Auggie has been triggered
+3. **When review is complete** (`notifySlack`): Updates the original message to add "✅ Self-review complete. Please review and merge!"
 
 ### Self-review loop
 
@@ -41,7 +53,7 @@ After the PR is opened, the agent:
    - **Valid issues**: Fixed by editing the files
    - **False positives**: Skipped with explanation
 5. Pushes fixes and repeats (up to 3 iterations)
-6. Once no comments remain or max iterations reached, notifies Slack for human review
+6. Once no comments remain or max iterations reached, updates Slack message for human review
 
 ### Claude's coding loop
 

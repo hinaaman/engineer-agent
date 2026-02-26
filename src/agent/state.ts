@@ -18,6 +18,7 @@ export interface AgentState {
   reviewIteration: number;
   reviewComments: ReviewComment[];
   reviewComplete: boolean;
+  slackMessageTs: string | null;
 }
 
 export function initialState(issueId: string): AgentState {
@@ -33,5 +34,6 @@ export function initialState(issueId: string): AgentState {
     reviewIteration: 0,
     reviewComments: [],
     reviewComplete: false,
+    slackMessageTs: null,
   };
 }
