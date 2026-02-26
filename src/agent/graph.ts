@@ -1,8 +1,10 @@
 import { Annotation, StateGraph, END, START } from "@langchain/langgraph";
-import { AgentState, initialState } from "./state.js";
+import { AgentState, ReviewComment, initialState } from "./state.js";
 import { fetchLinearIssue } from "./nodes/linear.js";
 import { runClaude } from "./nodes/claude-coder.js";
 import { createPullRequest } from "./nodes/github.js";
+import { requestReview } from "./nodes/request-review.js";
+import { addressComments } from "./nodes/address-comments.js";
 import { notifySlack } from "./nodes/slack.js";
 
 const StateAnnotation = Annotation.Root({
@@ -38,21 +40,43 @@ const StateAnnotation = Annotation.Root({
     reducer: (_prev, next) => next,
     default: () => null,
   }),
+  reviewIteration: Annotation<number>({
+    reducer: (_prev, next) => next,
+    default: () => 0,
+  }),
+  reviewComments: Annotation<ReviewComment[]>({
+    reducer: (_prev, next) => next,
+    default: () => [],
+  }),
+  reviewComplete: Annotation<boolean>({
+    reducer: (_prev, next) => next,
+    default: () => false,
+  }),
 });
 
 function orEnd(next: string) {
   return (state: AgentState) => (state.error ? END : next);
 }
 
+function reviewOrNotify(state: AgentState): string {
+  if (state.error) return END;
+  if (state.reviewComplete) return "notifySlack";
+  return "addressComments";
+}
+
 const graph = new StateGraph(StateAnnotation)
   .addNode("fetchIssue", fetchLinearIssue)
   .addNode("writeCode", runClaude)
   .addNode("openPR", createPullRequest)
+  .addNode("requestReview", requestReview)
+  .addNode("addressComments", addressComments)
   .addNode("notifySlack", notifySlack)
   .addEdge(START, "fetchIssue")
   .addConditionalEdges("fetchIssue", orEnd("writeCode"))
   .addConditionalEdges("writeCode", orEnd("openPR"))
-  .addConditionalEdges("openPR", orEnd("notifySlack"))
+  .addConditionalEdges("openPR", orEnd("requestReview"))
+  .addConditionalEdges("requestReview", orEnd("addressComments"))
+  .addConditionalEdges("addressComments", reviewOrNotify)
   .addEdge("notifySlack", END);
 
 export const agentGraph = graph.compile();

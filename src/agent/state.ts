@@ -1,3 +1,11 @@
+export interface ReviewComment {
+  id: number;
+  body: string;
+  path: string | null;
+  line: number | null;
+  user: string;
+}
+
 export interface AgentState {
   linearIssueId: string;
   linearIssueTitle: string;
@@ -7,6 +15,9 @@ export interface AgentState {
   prUrl: string | null;
   prNumber: number | null;
   error: string | null;
+  reviewIteration: number;
+  reviewComments: ReviewComment[];
+  reviewComplete: boolean;
 }
 
 export function initialState(issueId: string): AgentState {
@@ -19,5 +30,8 @@ export function initialState(issueId: string): AgentState {
     prUrl: null,
     prNumber: null,
     error: null,
+    reviewIteration: 0,
+    reviewComments: [],
+    reviewComplete: false,
   };
 }
