@@ -8,6 +8,7 @@ import {
   runCommand,
   findFiles,
   gitStatus,
+  runPreCommitHooks,
 } from "../tools/file-tools.js";
 
 function slugify(text: string): string {
@@ -106,6 +107,15 @@ const tools: Anthropic.Tool[] = [
       properties: {},
     },
   },
+  {
+    name: "run_pre_commit_hooks",
+    description:
+      "Run the actual pre-commit hooks (lint-staged) that will be executed when committing. This runs prettier, eslint --fix, and other formatters/linters on staged files. Use this to validate your changes match what the commit hook expects. This is the most accurate way to check if your code will pass the commit validation.",
+    input_schema: {
+      type: "object",
+      properties: {},
+    },
+  },
 ];
 
 function executeTool(
@@ -149,6 +159,14 @@ function executeTool(
       const result = gitStatus(codebasePath);
       return result.success ? result.output! : `Error: ${result.error}`;
     }
+    case "run_pre_commit_hooks": {
+      const result = runPreCommitHooks(codebasePath);
+      if (result.success) {
+        return result.output || "✓ Pre-commit hooks passed";
+      } else {
+        return `Pre-commit hooks failed:\n${result.error}`;
+      }
+    }
     default:
       return `Error: Unknown tool ${toolName}`;
   }
@@ -177,24 +195,31 @@ Title: ${state.linearIssueTitle}
 Description: ${state.linearIssueDescription}
 
 CRITICAL INSTRUCTIONS:
-1. This is a React + TypeScript project using Vite
-2. ALL source files MUST be placed in the src/ directory (e.g., src/components/, src/contexts/, etc.)
-3. First, explore the codebase structure using list_files and read_file to understand the existing patterns
-4. Look for similar existing files to understand the coding style and patterns
-5. Follow the existing project structure exactly
-6. Remove ALL unused imports or variables - this is critical!
-7. Ensure all code follows TypeScript best practices
-8. After making changes, ALWAYS run 'npm run lint' (without --fix) to check for errors
-9. If linting fails, read the error messages carefully and fix ALL issues by editing the files
-10. Keep running 'npm run lint' until it passes with zero errors
-11. Only after linting passes with zero errors, run 'npm run lint:fix' to apply auto-fixes
-12. Then run 'npm run lint' one final time to verify everything is clean
-13. Use git_status to verify what files you've changed
-14. Make sure to read package.json, tsconfig.json, and eslint.config.js to understand the project setup
+1. This is a React + TypeScript monorepo project
+2. First, explore the codebase structure using list_files and read_file to understand the existing patterns
+3. Look for similar existing files to understand the coding style and patterns
+4. Follow the existing project structure exactly
+5. Remove ALL unused imports or variables - this is critical!
+6. Ensure all code follows TypeScript best practices
+7. After making changes, use 'run_pre_commit_hooks' to validate your code (runs prettier, eslint, etc.)
+8. If pre-commit hooks fail, read the error messages carefully and fix ALL issues by editing the files
+9. Keep running 'run_pre_commit_hooks' after each fix until it passes with zero errors
+10. Use git_status to verify what files you've changed
+11. The pre-commit hooks will automatically format and fix many issues, so run them frequently!
 
-LINTING IS CRITICAL: The commit will fail if there are ANY linting errors. You MUST fix all linting errors before saying you're done.
+IMPORTANT: Use 'run_pre_commit_hooks' tool to validate your changes - this runs the EXACT same checks that will run when committing!
 
-When you're done implementing the feature and ALL linting passes with ZERO errors, respond with a message starting with "IMPLEMENTATION_COMPLETE".`;
+VALIDATION IS CRITICAL: The commit will fail if pre-commit hooks don't pass. You MUST ensure all validation passes before saying you're done.
+
+COMPLETION CRITERIA - You MUST complete ALL of these before finishing:
+1. Feature is fully implemented according to the requirements
+2. Run 'run_pre_commit_hooks' and verify it passes with ZERO errors
+3. Use git_status to verify your changes
+4. Review all modified files to ensure quality
+
+When ALL criteria are met, respond with a message containing EXACTLY this phrase: "IMPLEMENTATION_COMPLETE"
+
+If you're stuck or unsure how to proceed, explain what's blocking you instead of continuing to try the same approach.`;
 
   const run = (cmd: string) => {
     console.log(`$ ${cmd}`);
@@ -220,18 +245,36 @@ When you're done implementing the feature and ALL linting passes with ZERO error
     const messages: Anthropic.MessageParam[] = [
       {
         role: "user",
-        content:
-          "Please implement the feature described in the system prompt. Start by exploring the codebase structure.",
+        content: `Please implement the feature described in the system prompt.
+
+IMPORTANT: Follow this workflow:
+1. First, explore the codebase structure (list_files, read key files)
+2. Plan your implementation approach
+3. Implement the feature incrementally
+4. After each significant change, use 'run_pre_commit_hooks' to validate (runs prettier, eslint, etc.)
+5. Use git_status periodically to track your progress
+6. When complete and pre-commit hooks pass, say "IMPLEMENTATION_COMPLETE"
+
+Start by exploring the codebase structure.`,
       },
     ];
 
     let continueLoop = true;
     let iterationCount = 0;
-    const maxIterations = 30; // Prevent infinite loops
+    const maxIterations = parseInt(
+      process.env.MAX_CLAUDE_ITERATIONS || "50",
+      10
+    ); // Prevent infinite loops
+
+    // Track tool usage to detect if Claude is stuck
+    const recentToolCalls: string[] = [];
+    const maxRecentTools = 10;
 
     while (continueLoop && iterationCount < maxIterations) {
       iterationCount++;
-      console.log(`\n--- Claude Iteration ${iterationCount} ---`);
+      console.log(
+        `\n--- Claude Iteration ${iterationCount}/${maxIterations} ---`
+      );
 
       const response = await anthropic.messages.create({
         model: "claude-sonnet-4-20250514",
@@ -260,10 +303,23 @@ When you're done implementing the feature and ALL linting passes with ZERO error
           console.log("\n✅ Claude completed the implementation");
           continueLoop = false;
         } else {
-          // Ask Claude to continue
+          // Ask Claude to continue with better context
+          const progressPrompt = `Continue with the implementation.
+
+Current iteration: ${iterationCount}/${maxIterations}
+
+Review your progress:
+1. Use git_status to see what files you've changed
+2. Check if the feature requirements are met
+3. Run 'run_pre_commit_hooks' to verify your changes pass validation
+4. If everything is complete and pre-commit hooks pass, say "IMPLEMENTATION_COMPLETE"
+5. If you're stuck or blocked, explain the issue
+
+What's the next step?`;
+
           messages.push({
             role: "user",
-            content: "Please continue with the implementation.",
+            content: progressPrompt,
           });
         }
       } else if (response.stop_reason === "tool_use") {
@@ -274,6 +330,15 @@ When you're done implementing the feature and ALL linting passes with ZERO error
           if (block.type === "tool_use") {
             console.log(`\nExecuting tool: ${block.name}`);
             console.log(`Input:`, JSON.stringify(block.input, null, 2));
+
+            // Track tool usage to detect loops
+            const toolSignature = `${block.name}:${JSON.stringify(
+              block.input
+            )}`;
+            recentToolCalls.push(toolSignature);
+            if (recentToolCalls.length > maxRecentTools) {
+              recentToolCalls.shift();
+            }
 
             const result = executeTool(
               block.name,
@@ -295,6 +360,26 @@ When you're done implementing the feature and ALL linting passes with ZERO error
           }
         }
 
+        // Check if Claude is stuck in a loop (same tool calls repeating)
+        if (recentToolCalls.length >= maxRecentTools) {
+          const uniqueTools = new Set(recentToolCalls);
+          if (uniqueTools.size <= 3) {
+            console.warn(
+              `⚠️  Warning: Claude may be stuck - only ${uniqueTools.size} unique tool patterns in last ${maxRecentTools} calls`
+            );
+            // Add a hint to help Claude break out of the loop
+            toolResults.push({
+              type: "tool_result",
+              tool_use_id: "system_hint",
+              content: `SYSTEM NOTICE: You've been using similar tools repeatedly. Consider:
+1. Running 'run_pre_commit_hooks' to validate your changes
+2. Using git_status to see what you've changed
+3. If the feature is complete and hooks pass, say "IMPLEMENTATION_COMPLETE"
+4. If you're stuck, try a different approach or explain what's blocking you`,
+            } as Anthropic.ToolResultBlockParam);
+          }
+        }
+
         // Send tool results back to Claude
         messages.push({
           role: "user",
@@ -307,48 +392,79 @@ When you're done implementing the feature and ALL linting passes with ZERO error
     }
 
     if (iterationCount >= maxIterations) {
+      // Get git status to see what was changed
+      const gitStatusResult = gitStatus(codebasePath);
+      const changesInfo = gitStatusResult.success
+        ? `\n\nFiles changed:\n${gitStatusResult.output}`
+        : "";
+
       return {
         ...state,
-        error: "Claude exceeded maximum iterations without completing",
+        error: `Claude exceeded maximum iterations (${maxIterations}) without completing the task.${changesInfo}\n\nConsider:
+1. Increasing MAX_CLAUDE_ITERATIONS in .env if the task is complex
+2. Breaking down the Linear issue into smaller subtasks
+3. Checking if the task description is clear and actionable
+4. Reviewing the logs to see where Claude got stuck`,
       };
     }
 
-    // Final verification: Run linting and give Claude a chance to fix errors
-    console.log("\n🔍 Running final lint check before committing...");
-    let lintAttempts = 0;
-    const maxLintAttempts = 3;
+    // Final verification: Run pre-commit hooks and give Claude a chance to fix errors
+    console.log(
+      "\n🔍 Running final pre-commit hook validation before committing..."
+    );
+    let hookAttempts = 0;
+    const maxHookAttempts = 3;
 
-    while (lintAttempts < maxLintAttempts) {
-      try {
-        execSync("npm run lint", {
-          cwd: codebasePath,
-          encoding: "utf-8",
-          stdio: "pipe",
-        });
-        console.log("✅ Linting passed!");
-        break; // Linting passed, exit loop
-      } catch (lintError) {
-        lintAttempts++;
-        const err = lintError as { stdout?: string; stderr?: string };
-        const lintOutput = err.stdout || err.stderr || "Unknown linting error";
+    while (hookAttempts < maxHookAttempts) {
+      const hookResult = runPreCommitHooks(codebasePath);
+
+      if (hookResult.success) {
+        console.log("✅ Pre-commit hooks passed!");
+        break; // Hooks passed, exit loop
+      } else {
+        hookAttempts++;
+        const hookOutput = hookResult.error || "Unknown pre-commit hook error";
         console.error(
-          `❌ Linting failed (attempt ${lintAttempts}/${maxLintAttempts}):`
+          `❌ Pre-commit hooks failed (attempt ${hookAttempts}/${maxHookAttempts}):`
         );
-        console.error(lintOutput);
+        console.error(hookOutput);
 
-        if (lintAttempts >= maxLintAttempts) {
+        if (hookAttempts >= maxHookAttempts) {
           // Out of attempts, return error
           return {
             ...state,
-            error: `Linting failed after ${maxLintAttempts} attempts:\n\n${lintOutput}`,
+            error: `Pre-commit hooks failed after ${maxHookAttempts} attempts:\n\n${hookOutput}`,
           };
         }
 
-        // Ask Claude to fix the linting errors
-        console.log("\n🔧 Asking Claude to fix linting errors...");
+        // Ask Claude to fix the errors
+        console.log("\n🔧 Asking Claude to fix pre-commit hook errors...");
         messages.push({
           role: "user",
-          content: `LINTING FAILED! You must fix these errors before we can commit:\n\n${lintOutput}\n\nPlease read the affected files, fix ALL the errors, and run 'npm run lint' again to verify. Common issues:\n- Unused imports or variables (remove them)\n- Missing imports (add them)\n- Type errors (fix the types)\n\nFix all errors now.`,
+          content: `PRE-COMMIT HOOKS FAILED! You must fix these errors before we can commit.
+
+ERROR OUTPUT:
+${hookOutput}
+
+INSTRUCTIONS:
+1. Carefully read the error output above to identify ALL specific errors
+2. Look for ESLint errors (they usually show file paths, line numbers, and error messages)
+3. Read each affected file using the read_file tool
+4. Fix ALL the errors in each file:
+   - Remove unused imports or variables
+   - Add missing imports
+   - Fix type errors
+   - Fix any other linting issues
+5. After fixing, use 'run_pre_commit_hooks' to verify all errors are resolved
+
+Common issues to look for:
+- Unused imports or variables (remove them)
+- Missing imports (add them)
+- Type errors (fix the types)
+- Formatting issues (prettier will auto-fix these)
+- ESLint rule violations (follow the rule requirements)
+
+Fix all errors now.`,
         });
 
         // Give Claude a few more iterations to fix
