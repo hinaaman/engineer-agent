@@ -84,10 +84,7 @@ export function listFiles(
 /**
  * Run a shell command in the codebase directory
  */
-export function runCommand(
-  codebasePath: string,
-  command: string
-): ToolResult {
+export function runCommand(codebasePath: string, command: string): ToolResult {
   try {
     const output = execSync(command, {
       cwd: codebasePath,
@@ -111,10 +108,7 @@ export function runCommand(
 /**
  * Search for files matching a pattern
  */
-export function findFiles(
-  codebasePath: string,
-  pattern: string
-): ToolResult {
+export function findFiles(codebasePath: string, pattern: string): ToolResult {
   try {
     const output = execFileSync("find", [".", "-name", pattern, "-type", "f"], {
       cwd: codebasePath,
@@ -153,3 +147,112 @@ export function gitStatus(codebasePath: string): ToolResult {
   }
 }
 
+/**
+ * Extract ESLint errors from lint-staged output
+ * Helps identify the actual linting errors from the verbose output
+ */
+function extractLintErrors(output: string): string {
+  const lines = output.split("\n");
+  const errorLines: string[] = [];
+  let inErrorSection = false;
+
+  for (const line of lines) {
+    // Look for file paths with line numbers (typical ESLint error format)
+    // e.g., "/path/to/file.ts:10:5" or "file.ts(10,5)"
+    if (
+      line.match(/\.(ts|tsx|js|jsx):\d+:\d+/) ||
+      line.match(/\.(ts|tsx|js|jsx)\(\d+,\d+\)/) ||
+      line.includes("error ") ||
+      line.includes("warning ")
+    ) {
+      inErrorSection = true;
+      errorLines.push(line);
+    } else if (inErrorSection && line.trim()) {
+      // Continue capturing lines that are part of the error message
+      errorLines.push(line);
+    } else if (inErrorSection && !line.trim()) {
+      // Empty line might indicate end of error section
+      inErrorSection = false;
+    }
+  }
+
+  return errorLines.length > 0 ? errorLines.join("\n") : "";
+}
+
+/**
+ * Run pre-commit hooks on staged files
+ * This runs the actual pre-commit validation (lint-staged, prettier, eslint, etc.)
+ */
+export function runPreCommitHooks(codebasePath: string): ToolResult {
+  try {
+    // First, stage all modified files
+    execSync("git add -A", {
+      cwd: codebasePath,
+      encoding: "utf-8",
+      stdio: "pipe",
+    });
+
+    // Run lint-staged which is what the pre-commit hook does
+    // Use pnpm if available (for monorepos), otherwise use npx
+    let lintStagedCmd = "pnpm lint-staged --verbose";
+
+    // Check if pnpm is available
+    try {
+      execSync("which pnpm", { cwd: codebasePath, stdio: "pipe" });
+    } catch {
+      lintStagedCmd = "npx lint-staged --verbose";
+    }
+
+    const output = execSync(lintStagedCmd, {
+      cwd: codebasePath,
+      encoding: "utf-8",
+      stdio: "pipe",
+    });
+
+    return {
+      success: true,
+      output: output || "✓ Pre-commit hooks passed",
+    };
+  } catch (error) {
+    const err = error as { stdout?: string; stderr?: string; message: string };
+
+    // Combine stdout and stderr to get complete error information
+    // lint-staged outputs workflow to stdout and actual errors might be in both
+    const stdout = err.stdout || "";
+    const stderr = err.stderr || "";
+
+    // Try to extract just the linting errors for clarity
+    const extractedErrors = extractLintErrors(stdout);
+
+    // Build a comprehensive error message
+    let errorMessage = "";
+
+    // If we found specific lint errors, highlight them first
+    if (extractedErrors) {
+      errorMessage += "=== LINTING ERRORS ===\n";
+      errorMessage += extractedErrors;
+      errorMessage += "\n\n=== FULL OUTPUT ===\n";
+    }
+
+    // Include full output for complete context
+    if (stdout) {
+      errorMessage += stdout;
+    }
+
+    if (stderr && stderr !== stdout) {
+      if (errorMessage) errorMessage += "\n\n";
+      errorMessage += "=== STDERR ===\n" + stderr;
+    }
+
+    // If we still don't have a good error message, use the generic message
+    if (!errorMessage) {
+      errorMessage = err.message;
+    }
+
+    return {
+      success: false,
+      error: errorMessage,
+      output: stdout,
+    };
+  }
+}
