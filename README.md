@@ -1,6 +1,6 @@
 # engineer-agent
 
-An AI agent that watches for Linear issue assignments and autonomously implements them. When a Linear issue is assigned to the agent user, it uses Claude (Anthropic API) to explore the codebase and write the code — then pushes a branch, opens a GitHub PR, and notifies Slack.
+An AI agent that watches for Linear issue assignments and autonomously implements them. When a Linear issue is assigned to the agent user, it uses Claude (Anthropic API) to explore the codebase and write the code — then pushes a branch, opens a GitHub PR, requests a review, addresses review comments and notifies Slack.
 
 ## How it works
 
