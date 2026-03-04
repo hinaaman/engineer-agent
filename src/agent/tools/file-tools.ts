@@ -33,7 +33,7 @@ export function readFile(codebasePath: string, filePath: string): ToolResult {
 export function writeFile(
   codebasePath: string,
   filePath: string,
-  content: string
+  content: string,
 ): ToolResult {
   try {
     const fullPath = join(codebasePath, filePath);
@@ -55,7 +55,7 @@ export function writeFile(
  */
 export function listFiles(
   codebasePath: string,
-  dirPath: string = "."
+  dirPath: string = ".",
 ): ToolResult {
   try {
     const fullPath = join(codebasePath, dirPath);
@@ -193,21 +193,52 @@ export function runPreCommitHooks(codebasePath: string): ToolResult {
     });
 
     // Run lint-staged which is what the pre-commit hook does
-    // Use pnpm if available (for monorepos), otherwise use npx
-    let lintStagedCmd = "pnpm lint-staged --verbose";
+    // Try different lint-staged commands in order of likelihood
+    const lintStagedCommands = [
+      "pnpm lint:staged", // Common alias in monorepos (colon style)
+      "pnpm lint-staged --verbose", // Direct lint-staged via pnpm
+      "npm run lint:staged", // npm alias
+      "npx lint-staged --verbose", // Fallback to npx
+    ];
 
-    // Check if pnpm is available
-    try {
-      execSync("which pnpm", { cwd: codebasePath, stdio: "pipe" });
-    } catch {
-      lintStagedCmd = "npx lint-staged --verbose";
+    let output = "";
+    let commandSucceeded = false;
+
+    for (const cmd of lintStagedCommands) {
+      try {
+        output = execSync(cmd, {
+          cwd: codebasePath,
+          encoding: "utf-8",
+          stdio: "pipe",
+        });
+        commandSucceeded = true;
+        break; // Command succeeded, exit loop
+      } catch (cmdError) {
+        const err = cmdError as { stderr?: string; message: string };
+        // Check if this is a "command not found" error vs an actual lint failure
+        const isCommandNotFound =
+          err.message?.includes("not found") ||
+          err.stderr?.includes("not found") ||
+          err.message?.includes("ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL");
+
+        if (!isCommandNotFound) {
+          // This is an actual lint failure, not a missing command
+          throw cmdError;
+        }
+        // Command not found, try next one
+      }
     }
 
-    const output = execSync(lintStagedCmd, {
-      cwd: codebasePath,
-      encoding: "utf-8",
-      stdio: "pipe",
-    });
+    if (!commandSucceeded) {
+      // No lint-staged command found - skip linting gracefully
+      console.log(
+        "⚠️ No lint-staged command found, skipping pre-commit validation",
+      );
+      return {
+        success: true,
+        output: "✓ Pre-commit hooks skipped (no lint-staged configured)",
+      };
+    }
 
     return {
       success: true,

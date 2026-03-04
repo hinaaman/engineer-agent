@@ -6,39 +6,27 @@ export async function notifySlack(state: AgentState): Promise<AgentState> {
     const token = process.env.SLACK_BOT_TOKEN;
     if (!token) throw new Error("SLACK_BOT_TOKEN is not set");
 
-    const channel = process.env.SLACK_CHANNEL_ID;
-    if (!channel) throw new Error("SLACK_CHANNEL_ID is not set");
+    const userId = process.env.SLACK_USER_ID;
+    if (!userId) throw new Error("SLACK_USER_ID is not set");
 
-    console.log(`Notifying Slack channel ${channel}`);
+    console.log(`Sending DM to Slack user ${userId}`);
 
     const slack = new WebClient(token);
 
-    const reviewInfo =
-      state.reviewIteration > 0
-        ? `\n• Self-review iterations: ${state.reviewIteration}`
-        : "";
-
     const text =
-      `:robot_face: PR created for *${state.linearIssueTitle}*\n` +
+      `:robot_face: *Draft PR ready for review!*\n\n` +
+      `*Issue:* ${state.linearIssueTitle}\n` +
       `• Linear: ${state.linearIssueUrl}\n` +
-      `• PR: ${state.prUrl ?? "N/A"}` +
-      reviewInfo +
-      `\n\n:white_check_mark: Self-review complete. Please review and merge!`;
+      `• PR: ${state.prUrl ?? "N/A"}\n\n` +
+      `:eyes: Please review the draft PR and mark it as ready when you're satisfied.`;
 
-    // Update the original message if we have a timestamp, otherwise post a new one
-    if (state.slackMessageTs) {
-      await slack.chat.update({
-        channel,
-        ts: state.slackMessageTs,
-        text,
-      });
-      console.log(`Updated Slack message ${state.slackMessageTs}`);
-    } else {
-      await slack.chat.postMessage({ channel, text });
-      console.log(
-        `Posted new Slack message (no original message timestamp found)`
-      );
-    }
+    // Send a DM to the user
+    await slack.chat.postMessage({
+      channel: userId,
+      text,
+    });
+
+    console.log(`Sent DM to user ${userId}`);
 
     return state;
   } catch (err) {

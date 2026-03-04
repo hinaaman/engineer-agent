@@ -9,6 +9,7 @@ const query = `
       title
       description
       url
+      branchName
     }
   }
 `;
@@ -40,6 +41,7 @@ export async function fetchLinearIssue(state: AgentState): Promise<AgentState> {
           title: string;
           description: string;
           url: string;
+          branchName: string;
         };
       };
       errors?: Array<{ message: string }>;
@@ -53,12 +55,14 @@ export async function fetchLinearIssue(state: AgentState): Promise<AgentState> {
     if (!issue) throw new Error(`Issue ${state.linearIssueId} not found`);
 
     console.log(`Fetched: ${issue.title}`);
+    console.log(`Branch name: ${issue.branchName}`);
 
     return {
       ...state,
       linearIssueTitle: issue.title,
       linearIssueDescription: issue.description ?? "",
       linearIssueUrl: issue.url,
+      linearBranchName: issue.branchName,
     };
   } catch (err) {
     return {

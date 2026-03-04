@@ -118,75 +118,109 @@ const tools: Anthropic.Tool[] = [
   },
 ];
 
+// Max characters per tool output to prevent context overflow
+const MAX_TOOL_OUTPUT_CHARS = parseInt(
+  process.env.MAX_TOOL_OUTPUT_CHARS || "50000",
+  10,
+);
+
+function truncateOutput(
+  output: string,
+  maxChars: number = MAX_TOOL_OUTPUT_CHARS,
+): string {
+  if (output.length <= maxChars) {
+    return output;
+  }
+  const truncated = output.substring(0, maxChars);
+  return `${truncated}\n\n... [OUTPUT TRUNCATED - ${output.length - maxChars} more characters]`;
+}
+
 function executeTool(
   toolName: string,
   toolInput: Record<string, unknown>,
-  codebasePath: string
+  codebasePath: string,
 ): string {
+  let result: string;
+
   switch (toolName) {
     case "read_file": {
-      const result = readFile(codebasePath, toolInput.file_path as string);
-      return result.success ? result.output! : `Error: ${result.error}`;
+      const res = readFile(codebasePath, toolInput.file_path as string);
+      result = res.success ? res.output! : `Error: ${res.error}`;
+      break;
     }
     case "write_file": {
-      const result = writeFile(
+      const res = writeFile(
         codebasePath,
         toolInput.file_path as string,
-        toolInput.content as string
+        toolInput.content as string,
       );
-      return result.success ? result.output! : `Error: ${result.error}`;
+      result = res.success ? res.output! : `Error: ${res.error}`;
+      break;
     }
     case "list_files": {
-      const result = listFiles(
+      const res = listFiles(
         codebasePath,
-        (toolInput.dir_path as string) || "."
+        (toolInput.dir_path as string) || ".",
       );
-      return result.success ? result.output! : `Error: ${result.error}`;
+      result = res.success ? res.output! : `Error: ${res.error}`;
+      break;
     }
     case "run_command": {
-      const result = runCommand(codebasePath, toolInput.command as string);
-      if (result.success) {
-        return result.output || "Command executed successfully";
+      const res = runCommand(codebasePath, toolInput.command as string);
+      if (res.success) {
+        result = res.output || "Command executed successfully";
       } else {
-        return `Error: ${result.error}\nOutput: ${result.output || ""}`;
+        result = `Error: ${res.error}\nOutput: ${res.output || ""}`;
       }
+      break;
     }
     case "find_files": {
-      const result = findFiles(codebasePath, toolInput.pattern as string);
-      return result.success ? result.output! : `Error: ${result.error}`;
+      const res = findFiles(codebasePath, toolInput.pattern as string);
+      result = res.success ? res.output! : `Error: ${res.error}`;
+      break;
     }
     case "git_status": {
-      const result = gitStatus(codebasePath);
-      return result.success ? result.output! : `Error: ${result.error}`;
+      const res = gitStatus(codebasePath);
+      result = res.success ? res.output! : `Error: ${res.error}`;
+      break;
     }
     case "run_pre_commit_hooks": {
-      const result = runPreCommitHooks(codebasePath);
-      if (result.success) {
-        return result.output || "✓ Pre-commit hooks passed";
+      const res = runPreCommitHooks(codebasePath);
+      if (res.success) {
+        result = res.output || "✓ Pre-commit hooks passed";
       } else {
-        return `Pre-commit hooks failed:\n${result.error}`;
+        result = `Pre-commit hooks failed:\n${res.error}`;
       }
+      break;
     }
     default:
-      return `Error: Unknown tool ${toolName}`;
+      result = `Error: Unknown tool ${toolName}`;
   }
+
+  return truncateOutput(result);
 }
 
 export async function runClaude(state: AgentState): Promise<AgentState> {
-  const codebasePath = process.env.CODEBASE_PATH;
+  const codebasePath = state.codebasePath;
   const apiKey = process.env.ANTHROPIC_API_KEY;
+  const maxTokens = parseInt(process.env.CLAUDE_MAX_TOKENS || "16384", 10);
 
   if (!codebasePath) {
-    return { ...state, error: "CODEBASE_PATH env var is not set" };
+    return { ...state, error: "codebasePath is not set in state" };
   }
   if (!apiKey) {
     return { ...state, error: "ANTHROPIC_API_KEY env var is not set" };
   }
 
+  console.log(`\n📁 Working in codebase: ${codebasePath}`);
+
   const anthropic = new Anthropic({ apiKey });
-  const slug = slugify(state.linearIssueTitle);
-  const branchName = `agent/${slug}`;
+  // Use Linear's suggested branch name if available, otherwise generate one
+  const branchName =
+    state.linearBranchName || `agent/${slugify(state.linearIssueTitle)}`;
   const commitMessage = `feat: ${state.linearIssueTitle} (${state.linearIssueId})`;
+
+  console.log(`🌿 Branch: ${branchName}`);
 
   const systemPrompt = `You are an expert software engineer working on a React + TypeScript project.
 
@@ -227,25 +261,81 @@ If you're stuck or unsure how to proceed, explain what's blocking you instead of
   };
 
   try {
-    // Check if branch exists, if so delete it to start fresh
+    // Fetch latest from remote to check for existing remote branches
+    try {
+      execSync("git fetch origin", { cwd: codebasePath, stdio: "pipe" });
+    } catch {
+      // Fetch failed, continue anyway
+    }
+
+    // Check if branch exists locally or remotely - if so, resume from it
+    let isResumingExistingBranch = false;
+    let branchExistsLocally = false;
+    let branchExistsRemotely = false;
+
     try {
       execSync(`git rev-parse --verify ${branchName}`, {
         cwd: codebasePath,
         stdio: "pipe",
       });
-      run(`git checkout main`);
-      run(`git branch -D ${branchName}`);
+      branchExistsLocally = true;
     } catch {
-      // Branch doesn't exist, that's fine
+      // Branch doesn't exist locally
     }
 
-    run(`git checkout -b ${branchName}`);
+    try {
+      execSync(`git rev-parse --verify origin/${branchName}`, {
+        cwd: codebasePath,
+        stdio: "pipe",
+      });
+      branchExistsRemotely = true;
+    } catch {
+      // Branch doesn't exist remotely
+    }
 
-    // Start conversation with Claude
-    const messages: Anthropic.MessageParam[] = [
-      {
-        role: "user",
-        content: `Please implement the feature described in the system prompt.
+    if (branchExistsLocally) {
+      // Local branch exists - check it out and resume
+      console.log(`📂 Found existing local branch ${branchName}, resuming...`);
+      run(`git checkout ${branchName}`);
+      isResumingExistingBranch = true;
+    } else if (branchExistsRemotely) {
+      // Remote branch exists - create local tracking branch
+      console.log(
+        `📂 Found existing remote branch origin/${branchName}, checking out...`,
+      );
+      run(`git checkout -b ${branchName} origin/${branchName}`);
+      isResumingExistingBranch = true;
+    } else {
+      // No existing branch - create new one
+      run(`git checkout -b ${branchName}`);
+    }
+
+    // Get current git status to see what's already been done
+    const currentStatus = gitStatus(codebasePath);
+    const existingChanges = currentStatus.success ? currentStatus.output : "";
+
+    // Build the initial prompt based on whether we're resuming or starting fresh
+    let initialPrompt: string;
+    if (isResumingExistingBranch && existingChanges) {
+      initialPrompt = `You are RESUMING work on a feature that was previously started but not completed.
+
+The branch ${branchName} already exists with some changes. Here's the current git status:
+
+${existingChanges}
+
+A previous attempt may have failed due to pre-commit hook errors or other issues.
+
+YOUR TASK:
+1. First, run 'git_status' and review what files have been changed
+2. Run 'run_pre_commit_hooks' to see if there are any linting/formatting errors
+3. If there are errors, fix them by editing the files
+4. If the implementation looks incomplete, continue implementing the feature
+5. Keep running 'run_pre_commit_hooks' until it passes with zero errors
+6. When everything is complete and hooks pass, say "IMPLEMENTATION_COMPLETE"
+
+Start by checking the current status and running pre-commit hooks.`;
+    } else {
+      initialPrompt = `Please implement the feature described in the system prompt.
 
 IMPORTANT: Follow this workflow:
 1. First, explore the codebase structure (list_files, read key files)
@@ -255,7 +345,14 @@ IMPORTANT: Follow this workflow:
 5. Use git_status periodically to track your progress
 6. When complete and pre-commit hooks pass, say "IMPLEMENTATION_COMPLETE"
 
-Start by exploring the codebase structure.`,
+Start by exploring the codebase structure.`;
+    }
+
+    // Start conversation with Claude
+    const messages: Anthropic.MessageParam[] = [
+      {
+        role: "user",
+        content: initialPrompt,
       },
     ];
 
@@ -263,7 +360,7 @@ Start by exploring the codebase structure.`,
     let iterationCount = 0;
     const maxIterations = parseInt(
       process.env.MAX_CLAUDE_ITERATIONS || "50",
-      10
+      10,
     ); // Prevent infinite loops
 
     // Track tool usage to detect if Claude is stuck
@@ -273,12 +370,12 @@ Start by exploring the codebase structure.`,
     while (continueLoop && iterationCount < maxIterations) {
       iterationCount++;
       console.log(
-        `\n--- Claude Iteration ${iterationCount}/${maxIterations} ---`
+        `\n--- Claude Iteration ${iterationCount}/${maxIterations} ---`,
       );
 
       const response = await anthropic.messages.create({
         model: "claude-sonnet-4-20250514",
-        max_tokens: 8000,
+        max_tokens: maxTokens,
         system: systemPrompt,
         messages,
         tools,
@@ -333,7 +430,7 @@ What's the next step?`;
 
             // Track tool usage to detect loops
             const toolSignature = `${block.name}:${JSON.stringify(
-              block.input
+              block.input,
             )}`;
             recentToolCalls.push(toolSignature);
             if (recentToolCalls.length > maxRecentTools) {
@@ -343,13 +440,13 @@ What's the next step?`;
             const result = executeTool(
               block.name,
               block.input as Record<string, unknown>,
-              codebasePath
+              codebasePath,
             );
 
             console.log(
               `Result: ${result.substring(0, 200)}${
                 result.length > 200 ? "..." : ""
-              }`
+              }`,
             );
 
             toolResults.push({
@@ -365,7 +462,7 @@ What's the next step?`;
           const uniqueTools = new Set(recentToolCalls);
           if (uniqueTools.size <= 3) {
             console.warn(
-              `⚠️  Warning: Claude may be stuck - only ${uniqueTools.size} unique tool patterns in last ${maxRecentTools} calls`
+              `⚠️  Warning: Claude may be stuck - only ${uniqueTools.size} unique tool patterns in last ${maxRecentTools} calls`,
             );
             // Add a hint to help Claude break out of the loop
             toolResults.push({
@@ -385,8 +482,18 @@ What's the next step?`;
           role: "user",
           content: toolResults,
         });
+      } else if (response.stop_reason === "max_tokens") {
+        // Claude hit the token limit mid-response - ask it to continue
+        console.log("Claude hit max_tokens, asking to continue...");
+        messages.push({
+          role: "user",
+          content:
+            "Your response was cut off due to length. Please continue where you left off. If you were in the middle of a tool call, please make the tool call again.",
+        });
       } else {
-        console.log("Unexpected stop reason, ending loop");
+        console.log(
+          `Unexpected stop reason: ${response.stop_reason}, ending loop`,
+        );
         continueLoop = false;
       }
     }
@@ -410,7 +517,7 @@ What's the next step?`;
 
     // Final verification: Run pre-commit hooks and give Claude a chance to fix errors
     console.log(
-      "\n🔍 Running final pre-commit hook validation before committing..."
+      "\n🔍 Running final pre-commit hook validation before committing...",
     );
     let hookAttempts = 0;
     const maxHookAttempts = 3;
@@ -425,7 +532,7 @@ What's the next step?`;
         hookAttempts++;
         const hookOutput = hookResult.error || "Unknown pre-commit hook error";
         console.error(
-          `❌ Pre-commit hooks failed (attempt ${hookAttempts}/${maxHookAttempts}):`
+          `❌ Pre-commit hooks failed (attempt ${hookAttempts}/${maxHookAttempts}):`,
         );
         console.error(hookOutput);
 
@@ -471,12 +578,12 @@ Fix all errors now.`,
         const fixIterations = 5;
         for (let i = 0; i < fixIterations; i++) {
           console.log(
-            `\n--- Claude Fix Iteration ${i + 1}/${fixIterations} ---`
+            `\n--- Claude Fix Iteration ${i + 1}/${fixIterations} ---`,
           );
 
           const fixResponse = await anthropic.messages.create({
             model: "claude-sonnet-4-20250514",
-            max_tokens: 8000,
+            max_tokens: maxTokens,
             system: systemPrompt,
             messages,
             tools,
@@ -496,7 +603,7 @@ Fix all errors now.`,
                 const result = executeTool(
                   block.name,
                   block.input as Record<string, unknown>,
-                  codebasePath
+                  codebasePath,
                 );
                 toolResults.push({
                   type: "tool_result",
@@ -509,6 +616,16 @@ Fix all errors now.`,
             messages.push({
               role: "user",
               content: toolResults,
+            });
+          } else if (fixResponse.stop_reason === "max_tokens") {
+            // Claude hit the token limit - ask it to continue
+            console.log(
+              "Claude hit max_tokens in fix loop, asking to continue...",
+            );
+            messages.push({
+              role: "user",
+              content:
+                "Your response was cut off. Please continue where you left off.",
             });
           } else {
             // Claude stopped using tools, check if it says it's done

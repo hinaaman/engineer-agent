@@ -1,7 +1,9 @@
 import { Octokit } from "@octokit/rest";
 import { AgentState } from "../state.js";
 
-export async function createPullRequest(state: AgentState): Promise<AgentState> {
+export async function createPullRequest(
+  state: AgentState,
+): Promise<AgentState> {
   console.log(`Opening PR for branch ${state.branchName}`);
 
   try {
@@ -12,7 +14,8 @@ export async function createPullRequest(state: AgentState): Promise<AgentState> 
     if (!githubRepo) throw new Error("GITHUB_REPO is not set");
 
     const [owner, repo] = githubRepo.split("/");
-    if (!owner || !repo) throw new Error(`GITHUB_REPO must be in "owner/repo" format`);
+    if (!owner || !repo)
+      throw new Error(`GITHUB_REPO must be in "owner/repo" format`);
 
     const octokit = new Octokit({ auth: token });
 
@@ -23,11 +26,15 @@ export async function createPullRequest(state: AgentState): Promise<AgentState> 
       body: `Closes: ${state.linearIssueUrl}\n\n${state.linearIssueDescription}`,
       head: state.branchName!,
       base: "main",
+      draft: true,
     });
 
     console.log(`PR created: ${pr.html_url}`);
     return { ...state, prUrl: pr.html_url, prNumber: pr.number };
   } catch (err) {
-    return { ...state, error: err instanceof Error ? err.message : String(err) };
+    return {
+      ...state,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

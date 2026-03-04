@@ -11,7 +11,11 @@
     "smoke:github": "tsx src/smoke/github.ts",
     "smoke:linear": "tsx src/smoke/linear.ts",
     "smoke:slack": "tsx src/smoke/slack.ts",
-    "smoke:all": "npm run smoke:claude && npm run smoke:github && npm run smoke:linear && npm run smoke:slack"
+    "smoke:worktree": "tsx src/smoke/worktree.ts",
+    "smoke:task-queue": "tsx src/smoke/task-queue.ts",
+    "smoke:pipeline:fetch": "tsx src/smoke/pipeline-fetch.ts",
+    "smoke:all": "npm run smoke:claude && npm run smoke:github && npm run smoke:linear && npm run smoke:slack",
+    "smoke:workers": "npm run smoke:task-queue && npm run smoke:worktree"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.78.0",
